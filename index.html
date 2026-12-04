@@ -46,6 +46,7 @@ input:focus-visible{border-color:#fff}
 .streak small{font-size:1.4rem;color:var(--muted)}
 @keyframes bump{50%{transform:scale(1.25)}}
 .stage{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;width:100%}
+.timer{display:flex;align-items:center;gap:12px;width:min(560px,86vw)}.tbar{flex:1;height:16px;border-radius:999px;overflow:hidden}#bar{height:100%;width:100%;background:var(--good)}#tsec{font-size:1.6rem;min-width:2ch;text-align:right}
 #word{font-size:clamp(3.4rem,17vw,11rem);font-weight:700;line-height:1.05;word-break:break-word;padding:.05em .3em;border-radius:40px;transition:color .2s}
 #word.ok{color:var(--good)}
 #word.no{color:var(--bad);animation:shake .4s}
@@ -95,6 +96,7 @@ input:focus-visible{border-color:#fff}
     <div class="glass stat"><small>Shield</small><b id="shield">-</b></div>
   </div>
   <div class="stage">
+    <div class="timer"><div class="glass tbar"><div id="bar"></div></div><b id="tsec">20</b></div>
     <div id="word" class="glass"></div>
     <div id="toast"></div>
     <div id="heard"></div>
@@ -166,16 +168,30 @@ function noise(d,v){
   s.buffer=b;f.type="lowpass";f.frequency.setValueAtTime(2400,a.currentTime);f.frequency.exponentialRampToValueAtTime(120,a.currentTime+d);
   g.gain.value=v;s.connect(f).connect(g).connect(a.destination);s.start();
 }
-const arp=(notes,gap,type,v,len)=>notes.forEach((f,i)=>tone(f,i*gap,len,type,v));
+const arp=(notes,gap,type,v,len)=>notes.forEach((f,i)=>f&&tone(f,i*gap,len,type,v));
 const SFX={
-  start:()=>arp([392,523,659,784],.1,"triangle",.22,.25),
-  ok:()=>{tone(660,0,.12,"sine",.22);tone(880,.08,.16,"sine",.22)},
-  mile:()=>arp([523,659,784,1047],.08,"triangle",.24,.3),
-  miss:()=>tone(240,0,.3,"sawtooth",.15,110),
-  boom:()=>{noise(1,.7);tone(110,0,.9,"sine",.6,30)},
-  cap:()=>{arp([523,659,784,1047,784,1047,1319],.13,"square",.14,.35)},
-  res:()=>arp([784,988,1319],.15,"sine",.22,.7)
+  start:()=>arp([392,523,659,784,0,659,784,1047],.07,"square",.1,.09),
+  ok:()=>{tone(988,0,.07,"square",.12);tone(1319,.07,.4,"square",.12)},
+  mile:()=>arp([523,659,784,1047,1319,1568,2093],.055,"square",.1,.1),
+  miss:()=>arp([392,330,262,196],.09,"square",.13,.12),
+  boom:()=>{noise(1.1,.7);tone(180,0,.9,"sawtooth",.22,30);tone(90,0,1,"square",.18,25)},
+  cap:()=>{arp([392,523,659,784,1047,784,659,784,1047,1319,1568],.1,"square",.11,.14);tone(2093,1.1,.8,"square",.11)},
+  res:()=>arp([659,784,988,1319],.1,"square",.1,.2),
+  tick:()=>tone(880,0,.05,"square",.1)
 };
+
+/* timer: 20 seconds per word */
+const TIME=20;let tmr=null,tEnd=0,lastTick=-1;
+function startTimer(){stopTimer();tEnd=Date.now()+TIME*1000;lastTick=-1;tmr=setInterval(tickTimer,100);tickTimer()}
+function stopTimer(){clearInterval(tmr);tmr=null}
+function tickTimer(){
+  const left=Math.max(0,(tEnd-Date.now())/1000),sec=Math.ceil(left);
+  $("bar").style.width=(left/TIME*100)+"%";
+  $("bar").style.background=left>10?"var(--good)":left>5?"var(--gold)":"var(--bad)";
+  $("tsec").textContent=sec;
+  if(left<=5&&left>0&&sec!==lastTick){lastTick=sec;SFX.tick()}
+  if(left<=0){stopTimer();if(!S.locked&&S.live){$("heard").textContent="⏱";result(false)}}
+}
 
 /* start screen */
 document.querySelectorAll(".mode").forEach(b=>b.onclick=()=>{
@@ -193,7 +209,7 @@ function startGame(){
   $("judge").classList.toggle("small",S.mode==="speech");
   $("heard").textContent="";$("toast").textContent="";
   SFX.start();hud();show("game");
-  if(S.mode==="speech")startRec();
+  if(S.mode==="speech")openMic().then(startRec);
   setTimeout(nextWord,500);
 }
 function hud(){
@@ -205,13 +221,13 @@ function nextWord(){
   S.word=draw(tier(S.correct));
   $("word").textContent=S.word;$("word").className="glass";
   $("toast").textContent="";$("heard").textContent=S.mode==="speech"?"🎤":"";
-  S.locked=false;
+  S.locked=false;S.retry=false;startTimer();
 }
 
 /* judging */
 function result(ok){
   if(S.locked||!S.live)return;
-  S.locked=true;ok?right():wrong();
+  S.locked=true;stopTimer();ok?right():wrong();
 }
 function right(){
   S.correct++;S.score+=Math.ceil(S.correct/3);
@@ -262,7 +278,15 @@ function judgeSpeech(r){
   }));
   const need=t.length<=3?1:STRICT;
   $("heard").textContent="🎤 "+(said||"...")+" · "+Math.round(top*100)+"%";
-  result(top>=need);
+  const ok=top>=need;
+  if(!said)return;
+  if(!ok&&!S.retry){S.retry=true;$("heard").textContent+=" · try again";return}
+  result(ok);
+}
+let micStream=null;
+function openMic(){
+  if(micStream||!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)return Promise.resolve();
+  return navigator.mediaDevices.getUserMedia({audio:true}).then(s=>{micStream=s}).catch(()=>{$("heard").textContent="Mic blocked. Use ✓ ✕"});
 }
 function startRec(){
   if(!SR||!S.live)return;
